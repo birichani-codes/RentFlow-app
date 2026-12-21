@@ -3,3 +3,9 @@ node_modules/
 client/dist/
 .env
 .DS_Store
+
+.env.*
+!.env.example
+server/data/private*.json
+server/data/workspace.json
+server/data/*.tmp
