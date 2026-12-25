@@ -5,7 +5,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {seed} from './demo-seed.js';
-import {period,monthNow,monthLabel,localDate,whole,kenyaPhone,statement,createInvoice,billedInvoice,importTenants,smsConfig,sendViaAT} from './billing.js';
+import {period,monthNow,monthLabel,localDate,whole,kenyaPhone,statement,createInvoice,billedInvoice,importTenants,smsConfig} from './billing.js';
+import {sendSms,sendHashTest,hashStatus} from './sms.js';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const storage=process.env.DATA_FILE||path.join(dir,'data','workspace.json');
 const password=process.env.ADMIN_PASSWORD||'';
@@ -31,7 +32,7 @@ app.post('/api/sms/delivery/:secret',express.urlencoded({extended:false,limit:'1
  const statuses={success:'delivered',failed:'failed-delivery',rejected:'rejected',submitted:'submitted',buffered:'buffered'};
  const status=statuses[String(req.body.status||'').toLowerCase()],id=String(req.body.id||'');
  if(!status||!id)return fail(res,'Invalid delivery report');
- const d=read(),log=d.smsLogs.find(l=>l.providerId===id);
+ const d=read(),log=d.smsLogs.find(l=>l.providerId===id&&(!l.provider||l.provider==='africastalking'));
  if(log&&!['delivered','failed-delivery','rejected'].includes(log.status)){log.status=status;log.deliveryAt=new Date().toISOString();write(d);}
  res.status(200).send('OK');
 });
@@ -51,15 +52,47 @@ const protectedStatuses=['accepted','sandbox-accepted','sending','unknown','deli
 async function sendBatch(statements,p,{scheduled=false}={}){
  if(sending)throw Error('Another notification batch is running');
  const config=smsConfig();if(!config.ready)throw Error('SMS provider is not configured');
+ if(config.mode==='test')throw Error('Tenant SMS is disabled in test mode');
  if(config.mode==='live'&&statements.some(s=>s.demo||!s.phone||!s.verifiedPayment||!s.invoiceId))throw Error('Live batches require saved invoices, real tenants and confirmed property payment instructions');
  sending=true;const results=[];
  try{for(const s of statements){let data=read();const previous=data.smsLogs.find(l=>l.tenantId===s.tenantId&&l.month===p&&l.mode===config.mode&&(protectedStatuses.includes(l.status)||(scheduled&&l.status==='failed')));if(previous){results.push({...previous,skipped:true});continue;}
- const log={id:crypto.randomUUID(),tenantId:s.tenantId,month:p,mode:config.mode,status:'sending',createdAt:new Date().toISOString(),name:s.name};data.smsLogs.unshift(log);write(data);
- try{Object.assign(log,await sendViaAT(s));}catch(e){log.status=e.definitive?'failed':'unknown';log.error=e.message;}
+ const log={id:crypto.randomUUID(),tenantId:s.tenantId,month:p,mode:config.mode,provider:config.provider,status:'sending',createdAt:new Date().toISOString(),name:s.name};data.smsLogs.unshift(log);write(data);
+ try{Object.assign(log,await sendSms(s));}catch(e){log.status=e.definitive?'failed':'unknown';log.error=e.message;}
  data=read();Object.assign(data.smsLogs.find(l=>l.id===log.id),log);write(data);results.push(log);
  }return results;}finally{sending=false;}
 }
 app.post('/api/sms/send',async(req,res)=>{const d=read(),p=period(req.body.month),ids=req.body.tenantIds;if(!p||p!==monthNow()||!Array.isArray(ids)||!ids.length||ids.length>100||req.body.confirm!==true)return fail(res,'Select tenants in the current month and confirm sending');const statements=[...new Set(ids)].map(id=>{const t=d.tenants.find(x=>x.id===id);return t?statement(d,t,p):null;});if(statements.some(s=>!s))return fail(res,'Unknown tenant');try{res.json({results:await sendBatch(statements,p)});}catch(e){fail(res,e.message,409);}});
+app.post('/api/sms/test',async(req,res)=>{
+ const config=smsConfig();
+ if(config.provider!=='hashsms'||config.mode!=='test'||!config.ready||req.body.confirm!==true)return fail(res,'Configure HashSMS test mode and confirm a real test SMS');
+ if(sending)return fail(res,'Another notification batch is running',409);
+ const d=read();
+ if(d.smsLogs.some(l=>l.mode==='test'&&Date.now()-Date.parse(l.createdAt)<60000))return fail(res,'Wait one minute before sending another test',429);
+ sending=true;
+ const log={id:crypto.randomUUID(),name:'Configured test phone (••'+config.testPhoneLast4+')',month:monthNow(),mode:'test',provider:'hashsms',status:'sending',createdAt:new Date().toISOString()};
+ try{
+  d.smsLogs.unshift(log);write(d);
+  try{Object.assign(log,await sendHashTest());}catch(e){log.status=e.definitive?'failed':'unknown';log.error=e.message;}
+  const updated=read();Object.assign(updated.smsLogs.find(l=>l.id===log.id),log);write(updated);
+  res.json(log);
+ }finally{sending=false;}
+});
+app.post('/api/sms/history/:id/status',async(req,res)=>{
+ const log=read().smsLogs.find(l=>l.id===req.params.id);
+ if(!log||log.provider!=='hashsms'||!log.providerId)return fail(res,'HashSMS message ID not available',404);
+ if(['delivered','failed-delivery','rejected'].includes(log.status))return res.json(log);
+ try{
+  const status=await hashStatus(log.providerId);
+  const d=read(),current=d.smsLogs.find(l=>l.id===log.id);
+  if(!current)return fail(res,'Message no longer exists',404);
+  if(!['delivered','failed-delivery','rejected'].includes(current.status)){
+   // Do not regress a sent message to queued if the provider returns stale data.
+   if(!(current.status==='accepted'&&status==='submitted'))current.status=status;
+   current.deliveryAt=new Date().toISOString();write(d);
+  }
+  res.json(current);
+ }catch(e){fail(res,e.message,502);}
+});
 app.put('/api/properties/:id/schedule',(req,res)=>{const d=read(),p=d.properties.find(p=>p.id===req.params.id);const day=Number(req.body.day),enabled=req.body.enabled===true;if(!p||!Number.isInteger(day)||day<1||day>28)return fail(res,'Choose a monthly day between 1 and 28');if(enabled&&(!p.payment?.verified||smsConfig().mode!=='live'||!smsConfig().ready))return fail(res,'Automatic live SMS requires confirmed payment instructions and a configured live provider');p.schedule={enabled,day};write(d);res.json(p.schedule);});
 async function scheduleTick(){
  if(process.env.SMS_SCHEDULE_ENABLED!=='true'||smsConfig().mode!=='live'||!smsConfig().ready||sending||password.length<16)return;
