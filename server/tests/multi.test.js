@@ -124,3 +124,28 @@ test('multi-user end-to-end: account provisioning, financial isolation, tenant p
   assert.match(privateFields.password_hash,/^scrypt\$/);assert.equal(privateFields.invite_hash,null);
  }finally{if(server)await new Promise(r=>server.close(r));await close();}
 });
+
+test('startup migration preserves private ledger, prevents accidental empty cutover and never reimports',async()=>{
+ const {db,close}=await database();
+ const fs=await import('node:fs/promises'),os=await import('node:os'),path=await import('node:path');
+ const {bootstrapLegacy}=await import('../import-legacy.js');
+ const {emptyLedger}=await import('../store.js');
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'rf-import-'));
+ const file=path.join(dir,'workspace.json');
+ const original={...emptyLedger(),properties:[{id:'p',name:'California',schedule:{enabled:true,day:1}}],tenants:[{id:'t',name:'Synthetic Tenant',unit:'Shop 1',propertyId:'p',rent:10000,phone:'0700000000'}],invoices:[{id:'i',tenantId:'t',month:'2026-12',amount:10000,paid:2000}],payments:[{id:'r',invoiceId:'i',amount:2000}],smsLogs:[{id:'s',tenantId:'t',status:'accepted'}]};
+ const env={ADMIN_EMAIL:'owner@example.test',ADMIN_PASSWORD:ownerPassword,RENTFLOW_IMPORT_EXISTING:'true',RENTFLOW_INITIAL_LANDLORD_EMAIL:'landlord@example.test',DATA_FILE:file};
+ try{
+  await migrate(db);const store=new Store(db);await store.bootstrap(env);
+  await assert.rejects(bootstrapLegacy(store,env),/missing or unreadable/);
+  assert.equal((await store.overview()).length,0);
+  await fs.writeFile(file,JSON.stringify(original));
+  await assert.rejects(bootstrapLegacy(store,{...env,RENTFLOW_INITIAL_LANDLORD_EMAIL:env.ADMIN_EMAIL}),/distinct/);
+  const imported=await bootstrapLegacy(store,env);assert.equal(imported.counts.tenants,1);
+  const w=await store.workspace(imported.workspaceId);assert.equal(w.sms_enabled,false);assert.equal(w.ledger.properties[0].schedule.enabled,false);assert.deepEqual(w.ledger.payments,original.payments);
+  assert.deepEqual(JSON.parse(await fs.readFile(file,'utf8')),original);
+  const u=await store.userByEmail(env.RENTFLOW_INITIAL_LANDLORD_EMAIL);assert.equal(u.workspace_id,w.id);assert.equal(u.status,'invited');
+  await fs.unlink(file);
+  assert.deepEqual(await bootstrapLegacy(store,env),{workspaceId:w.id,alreadyImported:true});
+  assert.equal((await store.overview()).length,1);
+ }finally{await close();await fs.rm(dir,{recursive:true,force:true});}
+});
