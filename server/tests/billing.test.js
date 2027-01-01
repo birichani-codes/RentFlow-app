@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {period,monthNow,kenyaPhone,statement,createInvoice,importTenants,sendViaAT,smsConfig} from '../billing.js';
+import {period,monthNow,kenyaPhone,statement,paymentAccount,createInvoice,importTenants,sendViaAT,smsConfig} from '../billing.js';
 const tenant={id:'t',name:'Sample Tenant',unit:'Shop A',phone:'0700000000',rent:10000,propertyId:'p',demo:false};
 const property={id:'p',name:'California',payment:{paybill:'DEMO',account:'CAL-{unit}',verified:false}};
 const fixture=()=>({properties:[structuredClone(property)],tenants:[structuredClone(tenant)],invoices:[]});
@@ -11,3 +11,18 @@ test('private import is idempotent and validates conflicting units',()=>{const d
 test('preview never calls provider, live refuses placeholder or demo',async()=>{const d=fixture();const s=statement(d,tenant,'2026-12');assert.equal((await sendViaAT(s,{},()=>{throw Error('network')})).status,'preview');await assert.rejects(sendViaAT(s,{SMS_MODE:'live',AT_API_KEY:'dummy',AT_USERNAME:'dummy',AT_SENDER_ID:'IMARA',SMS_LIVE_ENABLED:'true'},()=>{throw Error('network')}),/requires real tenant/);});
 test('sandbox routes a neutral test message to simulator, not actual tenant',async()=>{const d=fixture();const s=statement(d,tenant,'2026-12');const result=await sendViaAT(s,{SMS_MODE:'sandbox',AT_API_KEY:'dummy',AT_SANDBOX_TEST_PHONE:'0700000009'},async(url,opt)=>{assert.match(url,/sandbox/);assert.equal(opt.body.get('to'),'+254700000009');assert.doesNotMatch(opt.body.get('message'),/Sample Tenant/);return {ok:true,json:async()=>({SMSMessageData:{Recipients:[{statusCode:101,messageId:'test'}]}})};});assert.equal(result.status,'sandbox-accepted');});
 test('live provider request uses normalized phone, sender and verified statement',async()=>{const d=fixture();d.properties[0].payment={paybill:'123456',account:'CAL-{unit}',verified:true};createInvoice(d,tenant,'2026-12');const s=statement(d,tenant,'2026-12');const result=await sendViaAT(s,{SMS_MODE:'live',AT_API_KEY:'dummy',AT_USERNAME:'dummy',AT_SENDER_ID:'IMARA',SMS_LIVE_ENABLED:'true'},async(url,opt)=>{assert.equal(url,'https://api.africastalking.com/version1/messaging');assert.equal(opt.body.get('to'),'+254700000000');assert.equal(opt.body.get('from'),'IMARA');assert.match(opt.body.get('message'),/Current rent: KSh 10,000/);return {ok:true,json:async()=>({SMSMessageData:{Recipients:[{statusCode:101,messageId:'mock-id'}]}})};});assert.equal(result.status,'accepted');});
+
+test('numeric house references resolve, preserve labels and fail closed for invalid or test units',()=>{
+ const d=fixture();d.properties[0].payment={paybill:'123456',account:'987654#{houseNumber}',verified:true};
+ for(const [unit,suffix] of [['House 1','1'],['House 9','9'],['House 10','10'],['3','3']]){
+  const t={...tenant,unit};const s=statement(d,t,'2027-01');
+  assert.equal(paymentAccount(t,d.properties[0]),'987654#'+suffix);
+  assert.equal(s.verifiedPayment,true);assert.ok(s.text.includes('Account: 987654#'+suffix));
+  assert.equal(s.unit,unit);assert.equal(s.arrears,0);assert.equal(s.water,0);
+ }
+ const unresolved=statement(d,{...tenant,unit:'Shop 1'},'2027-01');
+ assert.equal(unresolved.verifiedPayment,false);assert.doesNotMatch(unresolved.text,/987654|123456|\{houseNumber\}/);
+ const demo=statement(d,{...tenant,unit:'House 9',demo:true},'2027-01');
+ assert.equal(demo.verifiedPayment,false);assert.match(demo.text,/Test account: no payment is required/);assert.doesNotMatch(demo.text,/987654|123456/);
+ assert.equal(paymentAccount(tenant,{payment:{account:'CAL-{unknown}'}}),'');
+});
