@@ -24,6 +24,12 @@ Sandbox: set SMS_MODE=sandbox, AT_API_KEY to a sandbox key, and AT_SANDBOX_TEST_
 For delivery status, set a long random AT_DELIVERY_SECRET and register https://YOUR-BACKEND/api/sms/delivery/YOUR-SECRET in SMS delivery report callback settings (verify callback fields and test in sandbox first). API acceptance is not proof of handset delivery. Delivery failures and ambiguous/unknown results require operator review; no automatic repeats for them.
 For optional monthly scheduled SMS, set SMS_SCHEDULE_ENABLED=true on the persistent single-instance backend, enable the schedule per property and choose a day 1–28 (default 1). The worker checks from 9 AM Nairobi time, sends only current-month saved invoices, skips demo tenants and already attempted notifications, and catches up after downtime within the current month. Disable the schedule before changing or reviewing billing details.
 
+## Automatic invoices (Neon multi-user mode)
+
+Open **Invoices → Automatic monthly invoices**, select the property, and enable it. The first eligible period is the next Nairobi calendar month, then every month on the 1st (due on the 5th). Water defaults to zero and unpaid earlier invoices remain outstanding; arrears are calculated separately in statements, not charged twice. The row-locked worker uses current tenant rent, excludes test tenants, leaves existing invoices untouched, and records the last run and count in the property and audit log. Pausing stops future generation; re-enabling begins in the next month. New tenancies added after the monthly run can be billed manually. No past months are backfilled automatically.
+
+Generation is entirely separate from live SMS and does not call the SMS provider. The worker runs at backend startup and every five minutes while it is awake. The monthly GitHub Actions wake-up job checks the production health endpoint at 09:17 Nairobi time on the first three days of the month. Free Render instances can sleep or miss a scheduled wake-up; any later startup catches up the current month. For guaranteed continuous scheduling, use an always-on backend or managed scheduler. Do not activate automatic SMS unless separately approved.
+
 ## Testing
 Run node --test server/tests/*.test.js; these unit tests use mocked provider responses and never send actual SMS. Use the Africa’s Talking simulator or the HashSMS test-only mode before live tenant activation.
 
