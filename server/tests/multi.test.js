@@ -132,6 +132,20 @@ test('multi-user end-to-end: account provisioning, financial isolation, tenant p
   assert.deepEqual(concurrent.map(x=>x.status).sort(),[201,400]);
   const scoped=await expect('/state',{token:owner,workspace:a.workspaceId});assert.equal(scoped.tenants.length,2);assert.doesNotMatch(JSON.stringify(scoped),/Other Tenant/);
   assert.equal((await expect('/state',{token:bt})).tenants.length,1);
+  // Numeric house references and bulk billing must exclude retained test records.
+  await expect('/properties/'+pa.id+'/payment',{token:at,method:'PUT',body:{paybill:'123456',account:'987654#{houseNumber}',verified:true}},400);
+  const houseProperty=await expect('/properties',{token:at,body:{name:'Residential Test Fixture',location:'Sample Location',units:3}},201);
+  const house=await expect('/tenants',{token:at,body:{name:'Real Test Fixture',propertyId:houseProperty.id,unit:'House 2',rent:7000,phone:'0700000005'}},201);
+  const mockTenant=await expect('/tenants',{token:at,body:{name:'Demo Test Fixture',propertyId:houseProperty.id,unit:'House 9',rent:1000,phone:'0700000006'}},201);
+  await store.mutate(a.workspaceId,null,'test.fixture',d=>{d.tenants.find(t=>t.id===mockTenant.id).demo=true;});
+  await expect('/properties/'+houseProperty.id+'/payment',{token:at,method:'PUT',body:{paybill:'123456',account:'987654#{houseNumber}',verified:true}});
+  assert.equal((await expect('/billing/generate',{token:at,body:{propertyId:houseProperty.id,month:p}})).count,1);
+  assert.equal((await expect('/billing/generate',{token:at,body:{propertyId:houseProperty.id,month:p}})).count,0);
+  const houseStatements=(await expect('/statements?propertyId='+houseProperty.id+'&month='+p,{token:at})).statements;
+  const sh=houseStatements.find(x=>x.tenantId===house.id),sd=houseStatements.find(x=>x.tenantId===mockTenant.id);
+  assert.ok(sh.invoiceId);assert.match(sh.text,/Account: 987654#2/);assert.equal(sh.balance,7000);
+  assert.equal(sd.invoiceId,null);assert.equal(sd.verifiedPayment,false);assert.doesNotMatch(sd.text,/987654/);
+  await expect('/sms/send',{token:at,body:{month:p,tenantIds:[mockTenant.id],confirm:true}},409);
   await expect('/accounts/tenants/'+inv.user.id+'/status',{token:bt,method:'PUT',body:{enabled:false}},404);
   await expect('/accounts/tenants/'+inv.user.id+'/status',{token:at,method:'PUT',body:{enabled:false}});
   await expect('/state',{token:tt},401);

@@ -146,7 +146,7 @@ export function createApp(store,{env=process.env,providerSend=sendSms,providerTe
  app.put('/api/properties/:id/payment',scope,operator,writable,async(req,res)=>{
   const paybill=string(req.body.paybill,20),account=string(req.body.account,80),verified=req.body.verified===true;
   ensure(!verified||(/^\d{5,7}$/.test(paybill)&&account&&!/demo|placeholder|test/i.test(account)),400,'Enter genuine payment instructions before confirming');
-  res.json(await work(req,'property.payment.update',d=>{const p=found(d.properties,req.params.id,'Property not found');p.payment={paybill,account,verified};if(!verified&&p.schedule)p.schedule.enabled=false;return p.payment;}));
+  res.json(await work(req,'property.payment.update',d=>{const p=found(d.properties,req.params.id,'Property not found');const candidate={payment:{paybill,account,verified}};ensure(!verified||(paymentAccount({unit:'House 1',name:'Tenant'},candidate)&&d.tenants.filter(t=>t.propertyId===p.id&&!t.demo).every(t=>paymentAccount(t,candidate))),400,'Payment account template does not resolve for every real tenant. Check house numbers and template placeholders.');p.payment=candidate.payment;if(!verified&&p.schedule)p.schedule.enabled=false;return p.payment;}));
  });
  app.post('/api/tenants',scope,operator,writable,async(req,res)=>{
   const label=name(req.body.name),unit=string(req.body.unit,30),phone=kenyaPhone(req.body.phone),rent=Number(req.body.rent),address=req.body.email?email(req.body.email):'';
@@ -164,7 +164,7 @@ export function createApp(store,{env=process.env,providerSend=sendSms,providerTe
  });
  app.post('/api/billing/generate',scope,operator,writable,async(req,res)=>{
   const p=period(req.body.month);ensure(p&&p<=monthNow(),400,'Choose a valid current or past month');
-  res.json(await work(req,'billing.generate',d=>{found(d.properties,req.body.propertyId,'Property not found');let count=0;for(const t of d.tenants.filter(t=>t.propertyId===req.body.propertyId)){if(!billedInvoice(d,t,p)){createInvoice(d,t,p);count++;}}return{count};}));
+  res.json(await work(req,'billing.generate',d=>{found(d.properties,req.body.propertyId,'Property not found');let count=0;for(const t of d.tenants.filter(t=>t.propertyId===req.body.propertyId&&!t.demo)){if(!billedInvoice(d,t,p)){createInvoice(d,t,p);count++;}}return{count};}));
  });
  app.put('/api/invoices/:id/water',scope,operator,writable,async(req,res)=>{
   ensure(whole(req.body.water),400,'Enter a nonnegative water charge');
