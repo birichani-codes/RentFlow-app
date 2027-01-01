@@ -21,7 +21,7 @@ const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listeni
 let browser;
 try{browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
 const errors=[];
-async function open(width=1366,height=900){const context=await browser.newContext({viewport:{width,height}});const page=await context.newPage();page.on('pageerror',e=>errors.push(e.message));return {page,context};}
+async function open(width=1366,height=900){const context=await browser.newContext({viewport:{width,height}});const page=await context.newPage();page.setDefaultTimeout(15000);page.on('pageerror',e=>errors.push(e.message));return {page,context};}
 async function fill(page,label,value){await page.getByLabel(label,{exact:true}).fill(value)}
  const {page:a}=await open();await a.goto(base);
  await fill(a,'Email address','owner@example.test');await fill(a,'Password','test-owner-password-only');await a.getByRole('button',{name:'Sign in',exact:true}).click();
@@ -30,9 +30,9 @@ async function fill(page,label,value){await page.getByLabel(label,{exact:true}).
  const landlordLink=await a.getByLabel('Activation link').inputValue();assert.match(landlordLink,/#invite=/);
  const {page:l}=await open();await l.goto(landlordLink);await fill(l,'Create password','test-landlord-password');await fill(l,'Confirm password','test-landlord-password');await l.getByRole('button',{name:'Activate account'}).click();
  await l.getByRole('heading',{name:'Welcome, Landlord'}).waitFor();await l.getByRole('button',{name:'Add property'}).click();
- await fill(l,'Property name','California');await fill(l,'Location','Test location');await l.getByLabel('Property type',{exact:true}).selectOption('Mixed-use');await fill(l,'Number of units','3');await l.getByRole('button',{name:'Save property'}).click();
+ await fill(l,'Property name','California');await fill(l,'Location','Test location');await l.getByLabel('Property type',{exact:true}).selectOption('Mixed-use');await fill(l,'Number of units','3');await l.getByRole('button',{name:'Save property'}).click();await l.getByRole('heading',{name:'Add new property'}).waitFor({state:'hidden'});
  await l.getByRole('button',{name:'Tenants',exact:true}).click();await l.getByRole('button',{name:/add tenant|register tenant/i}).click();
- await fill(l,'Full name','Tenant Test');await fill(l,'Phone number','0700000001');await fill(l,'Email address','tenant@example.test');await l.getByLabel('Property',{exact:true}).selectOption({label:'California'});await fill(l,'Unit reference','Shop 1');await fill(l,'Monthly rent (KES)','10000');await l.getByRole('button',{name:'Save tenant'}).click();
+ await fill(l,'Full name','Tenant Test');await fill(l,'Phone number','0700000001');await fill(l,'Email address','tenant@example.test');await l.getByLabel('Property',{exact:true}).selectOption({label:'California'});await fill(l,'Unit reference','Shop 1');await fill(l,'Monthly rent (KES)','10000');await l.getByRole('button',{name:'Save tenant'}).click();await l.getByRole('heading',{name:'Register tenant'}).waitFor({state:'hidden'});
  await l.getByRole('button',{name:'Tenant accounts',exact:true}).click();await l.getByLabel('Tenant',{exact:true}).selectOption({label:'Tenant Test · Shop 1'});await l.getByRole('button',{name:'Create invitation'}).click();
  const tenantLink=await l.getByLabel('Activation link').inputValue();
  const {page:t}=await open(390,844);await t.goto(tenantLink);await fill(t,'Create password','test-tenant-password');await fill(t,'Confirm password','test-tenant-password');await t.getByRole('button',{name:'Activate account'}).click();
@@ -56,7 +56,7 @@ async function fill(page,label,value){await page.getByLabel(label,{exact:true}).
  await a.getByRole('row').filter({hasText:'Admin test phone'}).getByText('Delivered',{exact:true}).waitFor();
  assert.equal(deliveryChecks,1);
  await a.getByLabel('Message type',{exact:true}).selectOption('test');
- await a.getByText('1 records',{exact:true}).waitFor();
+ await a.getByText('1 record',{exact:true}).waitFor();
  assert.equal(await a.getByText('Tenant Test',{exact:true}).count(),0);
  await l.getByRole('button',{name:'SMS monitoring',exact:true}).click();
  await l.getByRole('heading',{name:'Message history'}).waitFor();
