@@ -26,3 +26,17 @@ For optional monthly scheduled SMS, set SMS_SCHEDULE_ENABLED=true on the persist
 
 ## Testing
 Run node --test server/tests/*.test.js; these unit tests use mocked provider responses and never send actual SMS. Use the Africa’s Talking simulator or the HashSMS test-only mode before live tenant activation.
+
+## SMS monitoring and delivery reports
+
+- **System administrator → SMS monitoring:** platform-wide real/test notification history, workspace and month filters, carrier delivery results, known charges and the shared HashSMS wallet. Wallet balance, units and rate are fetched from the read-only provider endpoint; unavailable values remain unavailable.
+- **Landlord workspace → SMS monitoring:** only that landlord's own notification history and recorded costs. Admin test messages and the shared wallet are excluded. Tenants continue to see only their own live rental notification statuses.
+- **Check delivery / Check visible pending:** read existing HashSMS delivery references (up to 10 visible rows in one action) without sending or charging for another SMS. Accepts flat and nested HashSMS status responses. Lookup errors preserve the last known status. Carrier-delivered is not the same as provider-accepted; terminal results never regress.
+- Recorded amounts are the original provider-reported charges, not a wallet ledger. Unknown charges are counted separately. Refund indicators appear only when the status response explicitly marks a refund.
+- Preview and sandbox activity can be viewed with the message-type filter but does not count toward real delivery statistics.
+
+No database migration or production environment change is required. Existing SMS settings and verified-payment and duplicate-send safeguards are unchanged. Keep test mode until a real handset receives the neutral test and payment details have been confirmed.
+
+### Development verification
+
+Run `npm --prefix server test`, `npm --prefix client run build`, and `node server/tests/browser-smoke.mjs` after installing Playwright Chromium from the server package. GitHub Actions runs these checks on development pushes and PRs to main with synthetic records and mocked provider calls; it requires no production credentials or SMS credits.

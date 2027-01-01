@@ -26,10 +26,10 @@ async function database(){
 test('multi-user end-to-end: account provisioning, financial isolation, tenant portal, SMS, suspension',async t=>{
  const {db,close,label}=await database();t.diagnostic(label);
  const env={ADMIN_EMAIL:'owner@example.test',ADMIN_NAME:'Platform Owner',ADMIN_PASSWORD:ownerPassword,SMS_PROVIDER:'hashsms',SMS_MODE:'live',SMS_LIVE_ENABLED:'true',HASHSMS_API_KEY:'mock-key',SMS_SCHEDULE_ENABLED:'false'};
- const allSends=[];let server;
+ const allSends=[];let server,statusAttempts=0,walletCalls=0;
  try{
   await migrate(db);await migrate(db);const store=new Store(db);await store.bootstrap(env);await store.bootstrap(env);
-  const {app}=createApp(store,{env,providerSend:async(s,e)=>{allSends.push({tenantId:s.tenantId,mode:e.SMS_MODE,text:s.text});return e.SMS_MODE==='preview'?{status:'preview',providerId:null}:{status:'accepted',providerId:'mock-'+s.tenantId,cost:0.7,units:2};},providerStatus:async()=> 'delivered',providerTest:async()=>{throw Error('Must not test here')}});
+  const {app}=createApp(store,{env,providerSend:async(s,e)=>{allSends.push({tenantId:s.tenantId,mode:e.SMS_MODE,text:s.text});return e.SMS_MODE==='preview'?{status:'preview',providerId:null}:{status:'accepted',providerId:'mock-'+s.tenantId,cost:0.7,units:2};},providerStatus:async()=>{statusAttempts++;if(statusAttempts===1)throw Error('private mock-key');return statusAttempts===2?{status:'submitted',providerStatus:'queued'}:{status:'delivered',providerStatus:'delivered'};},providerBalance:async()=>{walletCalls++;return {kind:'kes',balance:99.65,units:284,rate:0.35};},providerTest:async()=>{throw Error('Must not test here')}});
   server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
   const base='http://127.0.0.1:'+server.address().port+'/api';
   async function call(path,{token,workspace,method,body}={}){const r=await fetch(base+path,{method:method||(body===undefined?'GET':'POST'),headers:{'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{}),...(workspace?{'X-Workspace-Id':workspace}:{})},...(body===undefined?{}:{body:JSON.stringify(body)})});return{status:r.status,body:await r.json()};}
@@ -103,8 +103,30 @@ test('multi-user end-to-end: account provisioning, financial isolation, tenant p
   const duplicate=await expect('/sms/send',{token:at,body:{month:p,tenantIds:[t1.id],confirm:true}});assert.equal(duplicate.results[0].skipped,true);
   assert.equal(allSends.filter(x=>x.mode==='live').length,1);
   await expect('/sms/history/'+send.results[0].id+'/status',{token:bt,body:{}},404);
+  await expect('/sms/history/'+send.results[0].id+'/status',{token:tt,body:{}},403);
+  const failedLookup=await expect('/sms/history/'+send.results[0].id+'/status',{token:at,body:{}});
+  assert.equal(failedLookup.status,'accepted');assert.match(failedLookup.checkError,/Previous status preserved/);assert.doesNotMatch(JSON.stringify(failedLookup),/mock-key/);
+  const stale=await expect('/sms/history/'+send.results[0].id+'/status',{token:at,body:{}});
+  assert.equal(stale.status,'accepted');assert.equal(stale.checkError,undefined);
   await expect('/sms/history/'+send.results[0].id+'/status',{token:at,body:{}});
   assert.equal((await expect('/state',{token:tt})).notifications.at(0).status,'delivered');
+  const testId=crypto.randomUUID();
+  await store.mutate(a.workspaceId,null,'test.fixture',d=>{d.smsLogs.unshift({id:testId,name:'Private test phone',month:p,mode:'test',provider:'hashsms',status:'accepted',providerId:'private-test-id',cost:0.35,units:1,createdAt:new Date().toISOString()})});
+  await store.mutate(b.workspaceId,null,'test.fixture',d=>{d.smsLogs.unshift({id:crypto.randomUUID(),name:'Other private tenant',month:p,mode:'live',provider:'hashsms',status:'failed',createdAt:new Date().toISOString()})});
+  await expect('/sms/monitor',{token:tt},403);
+  await expect('/admin/sms/monitor',{token:at},403);
+  await expect('/sms/monitor',{token:at,workspace:b.workspaceId},403);
+  await expect('/sms/history/'+testId+'/status',{token:at,body:{}},404);
+  const landlordMonitor=await expect('/sms/monitor?mode=all',{token:at});
+  assert.equal(landlordMonitor.summary.delivered,1);assert.equal(landlordMonitor.summary.simulations,1);assert.equal(landlordMonitor.wallet.state,'restricted');
+  assert.doesNotMatch(JSON.stringify(landlordMonitor),/Private test phone|private-test-id|Other private tenant|99.65|mock-key/);
+  assert.equal(walletCalls,0);
+  const platformMonitor=await expect('/admin/sms/monitor?mode=all',{token:owner});
+  assert.equal(platformMonitor.summary.attempts,3);assert.equal(platformMonitor.summary.delivered,1);assert.equal(platformMonitor.summary.pending,1);assert.equal(platformMonitor.summary.failed,1);
+  assert.equal(platformMonitor.wallet.balance,99.65);assert.equal(walletCalls,1);
+  assert.ok(platformMonitor.rows.find(l=>l.id===testId).canCheck);
+  await expect('/sms/history/'+testId+'/status',{token:owner,workspace:a.workspaceId,body:{}});
+  assert.equal(allSends.filter(x=>x.mode==='live').length,1);
   // Confirm both simultaneous payments cannot overpay one invoice.
   const concurrent=await Promise.all([call('/payments/record',{token:at,body:{invoiceId:i1.id,amount:5000,reference:'P-C1'}}),call('/payments/record',{token:at,body:{invoiceId:i1.id,amount:5000,reference:'P-C2'}})]);
   assert.deepEqual(concurrent.map(x=>x.status).sort(),[201,400]);

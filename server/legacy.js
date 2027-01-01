@@ -6,7 +6,8 @@ import crypto from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {seed} from './demo-seed.js';
 import {period,monthNow,monthLabel,localDate,whole,kenyaPhone,statement,createInvoice,billedInvoice,importTenants,smsConfig} from './billing.js';
-import {sendSms,sendHashTest,hashStatus} from './sms.js';
+import {sendSms,sendHashTest,hashDelivery} from './sms.js';
+import {buildSmsMonitor,readWallet,canCheckDelivery,applyDeliveryCheck} from './sms-monitor.js';
 const dir=path.dirname(fileURLToPath(import.meta.url));
 const storage=process.env.DATA_FILE||path.join(dir,'data','workspace.json');
 const password=process.env.ADMIN_PASSWORD||'';
@@ -38,6 +39,8 @@ app.post('/api/sms/delivery/:secret',express.urlencoded({extended:false,limit:'1
 });
 app.use('/api',(req,res,next)=>{res.set('Cache-Control','no-store');if(password.length<16)return fail(res,'Admin workspace not configured.',503);if(!valid(req.headers.authorization?.replace(/^Bearer /,'')))return fail(res,'Sign in to the private workspace.',401);next();});
 app.get('/api/state',(_,res)=>res.json({...read(),mode:'private',sms:smsConfig()}));
+app.get('/api/sms/monitor',async(req,res)=>res.json({...buildSmsMonitor([{id:null,name:'Private workspace',ledger:read()}],{administrator:true,query:req.query}),wallet:await readWallet(process.env)}));
+
 app.post('/api/import', (req,res)=>{try{const d=read();const result=importTenants(d,req.body);write(d);res.json(result);}catch(e){fail(res,e.message);}});
 app.post('/api/properties',(req,res)=>{const {name,location,type,units}=req.body;if(typeof name!=='string'||!name.trim()||typeof location!=='string'||!location.trim())return fail(res,'Property name and location required');const d=read();if(d.properties.some(p=>p.name.toLowerCase()===name.trim().toLowerCase()))return fail(res,'Property already exists',409);const item={id:crypto.randomUUID(),name:name.trim().slice(0,100),location:location.trim().slice(0,100),type:String(type||'Apartments').slice(0,40),units:Math.max(0,Math.floor(Number(units)||0)),payment:{paybill:'',account:'',verified:false}};d.properties.push(item);write(d);res.status(201).json(item);});
 app.put('/api/properties/:id/payment',(req,res)=>{const d=read(),p=d.properties.find(x=>x.id===req.params.id);const paybill=String(req.body.paybill||'').trim(),account=String(req.body.account||'').trim(),verified=req.body.verified===true;if(!p)return fail(res,'Property not found',404);if(verified&&(!/^\d{5,7}$/.test(paybill)||!account||/demo|placeholder|test/i.test(account)))return fail(res,'Enter genuine Paybill and account instructions before confirming');p.payment={paybill:paybill.slice(0,20),account:account.slice(0,80),verified};write(d);res.json(p.payment);});
@@ -81,17 +84,11 @@ app.post('/api/sms/history/:id/status',async(req,res)=>{
  const log=read().smsLogs.find(l=>l.id===req.params.id);
  if(!log||log.provider!=='hashsms'||!log.providerId)return fail(res,'HashSMS message ID not available',404);
  if(['delivered','failed-delivery','rejected'].includes(log.status))return res.json(log);
- try{
-  const status=await hashStatus(log.providerId);
-  const d=read(),current=d.smsLogs.find(l=>l.id===log.id);
-  if(!current)return fail(res,'Message no longer exists',404);
-  if(!['delivered','failed-delivery','rejected'].includes(current.status)){
-   // Do not regress a sent message to queued if the provider returns stale data.
-   if(!(current.status==='accepted'&&status==='submitted'))current.status=status;
-   current.deliveryAt=new Date().toISOString();write(d);
-  }
-  res.json(current);
- }catch(e){fail(res,e.message,502);}
+ if(!canCheckDelivery(log))return fail(res,'Only live or test SMS with a provider reference can be checked',409);
+ let report=null;try{report=await hashDelivery(log.providerId);}catch{}
+ const d=read(),current=d.smsLogs.find(l=>l.id===log.id);
+ if(!current)return fail(res,'Message no longer exists',404);
+ applyDeliveryCheck(current,report);write(d);res.json(current);
 });
 app.put('/api/properties/:id/schedule',(req,res)=>{const d=read(),p=d.properties.find(p=>p.id===req.params.id);const day=Number(req.body.day),enabled=req.body.enabled===true;if(!p||!Number.isInteger(day)||day<1||day>28)return fail(res,'Choose a monthly day between 1 and 28');if(enabled&&(!p.payment?.verified||smsConfig().mode!=='live'||!smsConfig().ready))return fail(res,'Automatic live SMS requires confirmed payment instructions and a configured live provider');p.schedule={enabled,day};write(d);res.json(p.schedule);});
 async function scheduleTick(){

@@ -48,7 +48,8 @@ test('HashSMS test mode is admin-only, cannot send tenant statements, and checks
    if(data.to!=='+254700000009'||!data.message.includes('connection test')||opt.headers.Authorization!=='Bearer mock-only')throw Error('unexpected request');
    return new Response(JSON.stringify({success:true,id:'mock-id',status:'sent',cost:0.35,units:1}),{status:201});
   }
-  if(url==='https://api.hashback.co.ke/sms/status?id=mock-id')return new Response(JSON.stringify({success:true,id:'mock-id',status:'delivered'}),{status:200});
+  if(url==='https://api.hashback.co.ke/sms/status?id=mock-id')return new Response(JSON.stringify({success:true,sms:{id:'mock-id',status:'delivered',refunded:false}}),{status:200});
+  if(url==='https://api.hashback.co.ke/sms/balance')return new Response(JSON.stringify({success:true,balance:99.65,rate:0.35,units:284}),{status:200});
   throw Error('unexpected external request');
  };
  `);
@@ -75,5 +76,6 @@ test('HashSMS test mode is admin-only, cannot send tenant statements, and checks
   assert.equal((await call('/sms/history/'+result.body.id+'/status',{},'POST',false)).status,401);
   assert.equal((await call('/sms/history/'+result.body.id+'/status',{})).body.status,'delivered');
   assert.equal((await call('/state')).body.smsLogs.filter(l=>l.mode==='test').length,1);
+  const monitor=await call('/sms/monitor');assert.equal(monitor.body.wallet.balance,99.65);assert.equal(monitor.body.summary.delivered,1);assert.equal(monitor.body.summary.knownCost,0.35);
  }finally{server.kill();await new Promise(r=>server.once('exit',r));await fs.rm(temp,{recursive:true,force:true});}
 });
