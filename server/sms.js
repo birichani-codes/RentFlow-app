@@ -63,11 +63,31 @@ export async function sendHashTest(env=process.env,fetcher=fetch){
  if(config.provider!=='hashsms'||config.mode!=='test'||!config.ready)throw definedRejection('HashSMS test mode is not configured');
  return sendHash(env.HASHSMS_TEST_PHONE,testMessage,env,fetcher);
 }
-export async function hashStatus(id,env=process.env,fetcher=fetch){
+// HashSMS status responses may wrap the actual record inside "sms".
+ // Never infer delivery from HTTP success or from an unrecognized provider state.
+export async function hashDelivery(id,env=process.env,fetcher=fetch){
  if(typeof id!=='string'||!id.trim())throw Error('Missing message ID');
  const data=await request('/status?'+new URLSearchParams({id}),env,fetcher);
- // Status endpoint exposes delivery states; require a recognized state, never infer delivery.
- const status=deliveryStates.get(data.status);
- if(!status||(data.id!==undefined&&data.id!==id))throw Error('HashSMS did not confirm message status');
- return status;
+ const nested=data.sms&&typeof data.sms==='object'&&!Array.isArray(data.sms)?data.sms:null;
+ const record=nested||data;
+ const raw=typeof record.status==='string'?record.status.toLowerCase():null;
+ const status=deliveryStates.get(raw);
+ const conflictingState=nested&&deliveryStates.has(data.status)&&data.status!==raw;
+ if(!status||conflictingState||[data.id,record.id].some(v=>v!==undefined&&v!==id))throw Error('HashSMS did not confirm message status');
+ return {status,providerStatus:raw,...(typeof record.refunded==='boolean'?{refunded:record.refunded}:{})};
+}
+export async function hashStatus(id,env=process.env,fetcher=fetch){
+ return (await hashDelivery(id,env,fetcher)).status;
+}
+const amount=value=>{
+ if(typeof value==='string'&&/^\d+(?:\.\d+)?$/.test(value))value=Number(value);
+ return numeric(value);
+};
+export async function hashBalance(env=process.env,fetcher=fetch){
+ const data=await request('/balance',env,fetcher);
+ const record=data.balance&&typeof data.balance==='object'&&!Array.isArray(data.balance)?data.balance:data;
+ const kind=(record.wallet||data.wallet)==='units'?'units':'kes';
+ const balance=kind==='kes'?amount(record.balance):null,rate=amount(record.rate),units=amount(record.units);
+ if((balance===null&&units===null)||(units!==null&&!Number.isSafeInteger(units)))throw Error('HashSMS returned an invalid wallet response');
+ return {kind,balance,rate,units};
 }

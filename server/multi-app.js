@@ -3,7 +3,8 @@ import cors from 'cors';
 import {uuid,email,name,validPassword,publicUser,safeEqual} from './auth.js';
 import {ensure,HttpError} from './store.js';
 import {period,monthNow,localDate,whole,kenyaPhone,statement,createInvoice,billedInvoice,importTenants,smsConfig,paymentAccount} from './billing.js';
-import {sendSms,sendHashTest,hashStatus} from './sms.js';
+import {sendSms,sendHashTest,hashDelivery,hashBalance} from './sms.js';
+import {buildSmsMonitor,readWallet,canCheckDelivery,applyDeliveryCheck} from './sms-monitor.js';
 
 const terminal=['delivered','failed-delivery','rejected'];
 const protectedStatuses=['accepted','sandbox-accepted','sending','unknown','delivered','submitted','buffered','failed-delivery','rejected'];
@@ -30,7 +31,7 @@ function tenantView(w,u,env){
   invoices,payments:d.payments.filter(p=>ids.has(p.invoiceId)),maintenance:d.maintenance.filter(m=>m.tenantId===t.id),
   notifications:d.smsLogs.filter(l=>l.tenantId===t.id&&l.mode==='live').map(({id,month,status,createdAt})=>({id,month,status,createdAt}))};
 }
-export function createApp(store,{env=process.env,providerSend=sendSms,providerTest=sendHashTest,providerStatus=hashStatus}={}){
+export function createApp(store,{env=process.env,providerSend=sendSms,providerTest=sendHashTest,providerStatus=hashDelivery,providerBalance=hashBalance}={}){
  const app=express();app.disable('x-powered-by');
  const origins=new Set(['https://rent-flow-app-kappa.vercel.app','http://localhost:5173','http://127.0.0.1:5173',...(env.ALLOWED_ORIGINS||'').split(',').map(x=>x.trim()).filter(Boolean)]);
  app.use(cors({origin:(origin,cb)=>cb(null,!origin||origins.has(origin))}));
@@ -64,6 +65,11 @@ export function createApp(store,{env=process.env,providerSend=sendSms,providerTe
  app.get('/api/me',(req,res)=>res.json({user:publicUser(req.user)}));
  const admin=(req,res,next)=>req.user.role==='admin'?next():fail(res,'System administrator access required',403);
  app.get('/api/admin/overview',admin,async(req,res)=>res.json({workspaces:await store.overview(),audit:await store.recentAudit()}));
+ app.get('/api/admin/sms/monitor',admin,async(req,res)=>{
+  // Platform-wide data is only returned to the system administrator.
+  const rows=(await store.db.query('SELECT id,name,ledger FROM rentflow_workspaces ORDER BY name')).rows;
+  res.json({...buildSmsMonitor(rows,{administrator:true,query:req.query}),wallet:await readWallet(env,providerBalance)});
+ });
  app.post('/api/admin/landlords',admin,async(req,res)=>{
   const organization=name(req.body.organization),address=email(req.body.email),label=name(req.body.name);
   ensure(organization&&address&&label,400,'Enter landlord name, email and organization');
@@ -92,6 +98,12 @@ export function createApp(store,{env=process.env,providerSend=sendSms,providerTe
  const operator=(req,res,next)=>req.user.role!=='tenant'?next():fail(res,'Landlord or administrator access required',403);
  const writable=(req,res,next)=>req.workspace.active?next():fail(res,'Workspace suspended',403);
  const work=(req,action,fn)=>store.mutate(req.workspace.id,req.user,action,fn);
+ app.get('/api/sms/monitor',scope,operator,async(req,res)=>{
+  const administrator=req.user.role==='admin';
+  // Landlords only see their workspace costs, never the shared provider wallet or admin test messages.
+  res.json({...buildSmsMonitor([req.workspace],{administrator,query:req.query}),
+   wallet:administrator?await readWallet(env,providerBalance):{state:'restricted'}});
+ });
  app.post('/api/maintenance',scope,writable,async(req,res)=>{
   ensure(req.user.role==='tenant',403,'Only a tenant may submit a maintenance request');
   const subject=string(req.body.subject,100),description=string(req.body.description,2000);ensure(subject&&description,400,'Enter a subject and description');
@@ -226,10 +238,15 @@ export function createApp(store,{env=process.env,providerSend=sendSms,providerTe
  app.post('/api/sms/history/:id/status',scope,operator,async(req,res)=>{
   const log=found(req.workspace.ledger.smsLogs,req.params.id,'Message not found');ensure(req.user.role==='admin'||log.mode!=='test',404,'Message not found');ensure(log.provider==='hashsms'&&log.providerId,404,'HashSMS message ID unavailable');
   if(terminal.includes(log.status))return res.json(log);
-  const status=await providerStatus(log.providerId,env);
+  ensure(canCheckDelivery(log),409,'Only live or test SMS with a provider reference can be checked');
+  limit('sms-delivery:'+req.user.id,30);
+  let report=null;
+  try{report=await providerStatus(log.providerId,env);}catch{/* Keep last known status; the UI can retry without sending. */}
   res.json(await store.tx(async c=>{
    const w=await store.workspace(req.workspace.id,c,true),current=found(w.ledger.smsLogs,log.id,'Message not found');
-   if(!terminal.includes(current.status)){if(!(current.status==='accepted'&&status==='submitted'))current.status=status;current.deliveryAt=new Date().toISOString();await c.query('UPDATE rentflow_workspaces SET ledger=$2 WHERE id=$1',[w.id,JSON.stringify(w.ledger)]);}
+   if(!terminal.includes(current.status)){
+    applyDeliveryCheck(current,report);await c.query('UPDATE rentflow_workspaces SET ledger=$2 WHERE id=$1',[w.id,JSON.stringify(w.ledger)]);
+   }
    return current;
   }));
  });

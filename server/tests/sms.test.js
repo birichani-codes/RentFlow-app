@@ -65,3 +65,30 @@ test('delivery refresh uses persisted provider ID and maps final status without 
  });assert.equal(status,'delivered');
  await assert.rejects(hashStatus('hash-test-id',hashEnv,async()=>response({success:true,id:'different',status:'delivered'})),/not confirm/);
 });
+
+test('HashSMS wrapped delivery response preserves exact message identity and final states',async()=>{
+ const {hashDelivery}=await import('../sms.js');
+ for(const [raw,status] of Object.entries({queued:'submitted',sent:'accepted',delivered:'delivered',failed:'failed-delivery',expired:'failed-delivery',rejected:'rejected',blacklisted:'rejected'})){
+  const result=await hashDelivery('hash-test-id',hashEnv,async(url,opt)=>{
+   assert.equal(url,'https://api.hashback.co.ke/sms/status?id=hash-test-id');assert.equal(opt.method,'GET');
+   return response({success:true,sms:{id:'hash-test-id',status:raw,refunded:false}},200);
+  });
+  assert.deepEqual(result,{status,providerStatus:raw,refunded:false});
+ }
+ for(const payload of [{success:true,sms:{id:'not-mine',status:'delivered'}},{success:true,sms:{status:'unrecognized'}},{success:true,status:'sent',sms:{status:'delivered'}},{success:false,sms:{status:'delivered'}}]){
+  await assert.rejects(hashDelivery('hash-test-id',hashEnv,async()=>response(payload,200)));
+ }
+ const result=await hashDelivery('hash-test-id',hashEnv,async()=>response({success:true,sms:{status:'sent'}},200));
+ assert.equal(result.status,'accepted');
+});
+test('HashSMS wallet read uses secure GET, accepts validated amounts and never estimates missing balance',async()=>{
+ const {hashBalance}=await import('../sms.js');
+ const wallet=await hashBalance(hashEnv,async(url,opt)=>{
+  assert.equal(url,'https://api.hashback.co.ke/sms/balance');assert.equal(opt.method,'GET');assert.equal(opt.headers.Authorization,'Bearer mock-only');
+  return response({success:true,balance:'99.65',units:284,rate:0.35,wallet:'kes'},200);
+ });
+ assert.deepEqual(wallet,{kind:'kes',balance:99.65,units:284,rate:0.35});
+ assert.deepEqual(await hashBalance(hashEnv,async()=>response({success:true,balance:{balance:0,units:0,rate:'0.35'}},200)),{kind:'kes',balance:0,rate:0.35,units:0});
+ assert.deepEqual(await hashBalance(hashEnv,async()=>response({success:true,wallet:'units',units:12},200)),{kind:'units',balance:null,rate:null,units:12});
+ await assert.rejects(hashBalance(hashEnv,async()=>response({success:true,balance:-1,units:'unavailable'},200)),/invalid wallet/);
+});
