@@ -5,6 +5,7 @@ import {ensure,HttpError} from './store.js';
 import {period,monthNow,localDate,whole,kenyaPhone,statement,createInvoice,billedInvoice,importTenants,smsConfig,paymentAccount} from './billing.js';
 import {sendSms,sendHashTest,hashDelivery,hashBalance} from './sms.js';
 import {buildSmsMonitor,readWallet,canCheckDelivery,applyDeliveryCheck} from './sms-monitor.js';
+import {billingSchedule} from './auto-billing.js';
 
 const terminal=['delivered','failed-delivery','rejected'];
 const protectedStatuses=['accepted','sandbox-accepted','sending','unknown','delivered','submitted','buffered','failed-delivery','rejected'];
@@ -166,6 +167,13 @@ export function createApp(store,{env=process.env,providerSend=sendSms,providerTe
   const p=period(req.body.month);ensure(p&&p<=monthNow(),400,'Choose a valid current or past month');
   res.json(await work(req,'billing.generate',d=>{found(d.properties,req.body.propertyId,'Property not found');let count=0;for(const t of d.tenants.filter(t=>t.propertyId===req.body.propertyId&&!t.demo)){if(!billedInvoice(d,t,p)){createInvoice(d,t,p);count++;}}return{count};}));
  });
+ app.put('/api/properties/:id/billing-schedule',scope,operator,writable,async(req,res)=>{
+  ensure(typeof req.body.enabled==='boolean',400,'Choose whether automatic billing is enabled');
+  res.json(await work(req,'property.billing-schedule.update',d=>{
+   const p=found(d.properties,req.params.id,'Property not found');
+   p.billingSchedule=billingSchedule(p,req.body.enabled);return p.billingSchedule;
+  }));
+ });
  app.put('/api/invoices/:id/water',scope,operator,writable,async(req,res)=>{
   ensure(whole(req.body.water),400,'Enter a nonnegative water charge');
   res.json(await work(req,'invoice.water.update',d=>{const i=found(d.invoices,req.params.id,'Invoice not found'),water=Number(req.body.water),rent=i.rent??i.amount-(i.water||0);ensure(rent+water>=i.paid,400,'New total cannot be below recorded payments');i.rent=rent;i.water=water;i.amount=rent+water;return i;}));
@@ -281,3 +289,4 @@ export function createApp(store,{env=process.env,providerSend=sendSms,providerTe
  });
  return {app,scheduleTick};
 }
+

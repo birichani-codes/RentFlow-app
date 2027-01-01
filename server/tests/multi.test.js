@@ -6,6 +6,7 @@ import pg from 'pg';
 import {migrate,Store} from '../store.js';
 import {createApp} from '../multi-app.js';
 import {monthNow} from '../billing.js';
+import {followingMonth} from '../auto-billing.js';
 const ownerPassword='test-owner-password-only';
 const accountPassword='test-account-password-only';
 async function database(){
@@ -54,6 +55,12 @@ test('multi-user end-to-end: account provisioning, financial isolation, tenant p
   assert.equal((await expect('/state',{token:at})).role,'landlord');
   const pa=await expect('/properties',{token:at,body:{name:'California',location:'Sample Location',units:3}},201);
   const pb=await expect('/properties',{token:bt,body:{name:'Other Property',location:'Sample Location',units:1}},201);
+  await expect('/properties/'+pb.id+'/billing-schedule',{token:at,method:'PUT',body:{enabled:true}},404);
+  await expect('/properties/'+pa.id+'/billing-schedule',{token:at,method:'PUT',body:{enabled:'true'}},400);
+  const billingEnabled=await expect('/properties/'+pa.id+'/billing-schedule',{token:at,method:'PUT',body:{enabled:true}});
+  assert.deepEqual(billingEnabled,{enabled:true,startMonth:followingMonth()});
+  assert.equal((await expect('/state',{token:at})).properties.find(x=>x.id===pa.id).billingSchedule.enabled,true);
+  assert.equal((await expect('/state',{token:bt})).properties.find(x=>x.id===pb.id).billingSchedule,undefined);
   await expect('/properties/'+pb.id+'/payment',{token:at,method:'PUT',body:{paybill:'123456',account:'abc',verified:true}},404);
   const t1=await expect('/tenants',{token:at,body:{name:'Tenant One',propertyId:pa.id,unit:'Shop 1',rent:10000,phone:'0700000001',email:'tenant1@example.test'}},201);
   const t2=await expect('/tenants',{token:at,body:{name:'Tenant Two',propertyId:pa.id,unit:'Shop 2',rent:12000,phone:'0700000002'}},201);
@@ -79,6 +86,8 @@ test('multi-user end-to-end: account provisioning, financial isolation, tenant p
   assert.equal(ts.statement.balance,8500);assert.deepEqual(ts.invoices.map(i=>i.id),[i1.id]);assert.equal(ts.payments.length,1);
   assert.doesNotMatch(JSON.stringify(ts),/Tenant Two|Other Tenant|PAY-2|mock-key/);
   await expect('/state',{token:tt,workspace:b.workspaceId},403);
+  await expect('/properties/'+pa.id+'/billing-schedule',{token:tt,method:'PUT',body:{enabled:false}},403);
+  assert.equal((await expect('/properties/'+pa.id+'/billing-schedule',{token:at,method:'PUT',body:{enabled:false}})).enabled,false);
   await expect('/statements?propertyId='+pb.id,{token:tt},403);
   assert.deepEqual((await expect('/statements',{token:tt})).statements.map(s=>s.tenantId),[t1.id]);
   for(const [path,method,body] of [['/properties','POST',{}],['/tenants','POST',{}],['/payments/record','POST',{invoiceId:i1.id,amount:10}],['/invoices/'+i1.id+'/water','PUT',{water:0}],['/sms/send','POST',{month:p,tenantIds:[t1.id],confirm:true}],['/accounts/tenants','POST',{}],['/accounts/tenants','GET',undefined],['/admin/overview','GET',undefined],['/reset','POST',{}]])await expect(path,{token:tt,method,body},403);
