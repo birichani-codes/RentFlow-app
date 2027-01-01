@@ -38,7 +38,7 @@ async function fill(page,label,value){await page.getByLabel(label,{exact:true}).
  const {page:t}=await open(390,844);await t.goto(tenantLink);await fill(t,'Create password','test-tenant-password');await fill(t,'Confirm password','test-tenant-password');await t.getByRole('button',{name:'Activate account'}).click();
  await t.getByRole('heading',{name:'Hello, Tenant'}).waitFor();assert.equal(await t.getByText('Payment instructions',{exact:true}).count(),1);
  await t.getByRole('button',{name:'Open menu'}).click();await t.getByRole('button',{name:'Maintenance',exact:true}).click();await fill(t,'Subject','Leaking tap');await fill(t,'Description','Please check the kitchen tap.');await t.getByRole('button',{name:'Submit request'}).click();await t.getByText('Leaking tap',{exact:true}).waitFor();
- await l.getByRole('button',{name:'Maintenance',exact:true}).click();await l.getByText('Leaking tap',{exact:true}).waitFor();await l.getByLabel('Request status').selectOption('resolved');
+ await l.getByRole('button',{name:'Maintenance',exact:true}).click();await l.getByText('Leaking tap',{exact:true}).waitFor();await l.getByLabel('Request status').selectOption('resolved');await l.getByText('resolved',{exact:true}).waitFor();
  await t.getByRole('button',{name:'Refresh'}).click();await t.getByText('resolved',{exact:true}).waitFor();
  // Seed synthetic history (no provider calls) and verify both monitoring views.
  const workspace=(await store.overview())[0];
